@@ -1,0 +1,101 @@
+name: verigpu
+version: 0.1.0
+spec: '0.1'
+kind: ip
+lang: sv
+identity:
+  slug: verigpu-tapeout-foreign
+  display_name: VeriGPU
+  summary: Hugh Perkins's open-source GPU for machine learning, taken as a black box.
+  category: accelerator
+  subcategories:
+  - gpu
+  ip_family: verigpu
+  integration_profile: []
+  maturity: planned
+contract:
+  version: 1
+  ctrl:
+    shape: none
+    aw: 32
+    dw: 32
+params:
+  # 上游的位宽与寄存器数写在 $unit 层的 parameter 里，-G 覆盖不到。
+  # 存储大小是唯一能换的：三份 mem_*.sv 只差 memory_size 一个值
+  mem:
+    type: choice
+    values: [small, large, 16mb]
+    default: large
+emit:
+- kind: foreign
+  lang: sv
+  top: gpu_die
+  unit: single
+  rtl:
+  - third_party/verigpu/src/const.sv
+  - third_party/verigpu/src/op_const.sv
+  - third_party/verigpu/src/assert_ignore.sv
+  - third_party/verigpu/src/float/float_params.sv
+  - third_party/verigpu/src/float/float_add_pipeline.sv
+  - third_party/verigpu/src/int/chunked_add_task.sv
+  - third_party/verigpu/src/int/chunked_sub_task.sv
+  - third_party/verigpu/src/generated/mul_pipeline_cycle_24bit_2bpc.sv
+  - third_party/verigpu/src/float/float_mul_pipeline.sv
+  - third_party/verigpu/src/generated/mul_pipeline_cycle_32bit_2bpc.sv
+  - third_party/verigpu/src/int/mul_pipeline_32bit.sv
+  - third_party/verigpu/src/int/int_div_regfile.sv
+  - third_party/verigpu/src/core.sv
+  - { path: third_party/verigpu/src/mem_small.sv, when: { mem: small } }
+  - { path: third_party/verigpu/src/mem_large.sv, when: { mem: large } }
+  - { path: third_party/verigpu/src/mem_16mb.sv, when: { mem: 16mb } }
+  - third_party/verigpu/src/global_mem_controller.sv
+  - third_party/verigpu/src/gpu_controller.sv
+  - third_party/verigpu/src/gpu_die.sv
+  clock:
+    port: clk
+  reset:
+    port: rst
+    active: low
+    sync: false
+  ports:
+  - endpoint: host
+    kind: transaction
+    role: target
+    profile: verigpu-host
+    prefix: cpu_
+  - endpoint: out
+    kind: stream
+    role: source
+    map:
+      data: out
+      valid: outen
+      float: outflen
+  - endpoint: halt
+    kind: event
+    role: source
+    map:
+      halt: halt
+  limits:
+  - 位宽、寄存器数写在上游 `const.sv` 的 $unit 层，本版不可配
+  - 全局存储是 die 里的寄存器数组，不是存储宏；16mb 那档只适合仿真
+  - 指令集只是大致照 RISC-V，冲突处以上游为准
+diagnostics:
+  # 上游多处先用后声明（chunked_add_task.sv 的 adder_width）
+  allow: [slang:UsedBeforeDeclared]
+tasks:
+  examples:
+    run: "bash -c 'set -e; mkdir -p build; n=0; for p in examples/direct/*.asm; do python3 run.py --name $p; n=$((n+1)); done; test $n -gt 0'"
+    cwd: third_party/verigpu
+    desc: 上游的汇编示例逐个跑，输出与 expected 逐行比对
+  unit:
+    run: "bash -c 'mkdir -p build && bash test/behav/run_sv_unit_tests.sh'"
+    cwd: third_party/verigpu
+    desc: 上游的浮点、整数除法与存储单元测试
+test:
+  upstream:
+  # run.py 写死用 mem_large.sv，别的档跑它等于没换存储
+  - { name: examples, task: examples, timeout: 1800, when: { mem: large } }
+  - { name: unit, task: unit, timeout: 900 }
+targets:
+  foreign:
+    driver: foreign
